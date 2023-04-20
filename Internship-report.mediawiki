@@ -1,0 +1,148 @@
+== First try to prepare the dataset in R ==
+
+The first instinct with bibliographic analysis is always to merge WOS text files. The code to do so in R:
+
+ getwd()
+ files <- dir()
+ files
+ if (is.element(el = "CompleteWoSDataBase.txt", set = files) == TRUE) file.remove("CompleteWoSDataBase.txt")
+ for (i in 1:length(files)){
+  tmp <- readLines(files[i])
+  cat(tmp, file = "CompleteRISDataBase.txt", sep = "\n", append = TRUE)
+
+It is valuable if you need to make some changes to the whole dataset in the txt. format. But in the WOS project the dataset is _huge_, hence, it's not possible to get this one file through code. So in this project it's not used. 
+
+What to look out for in the dataset?
+Предварительно изменила файл Publication Area, чтобы разделение между номером и area были через запятую для удобства импорта датасета. В данных Далибора есть проблема, которую и он сам не знаметил из-за маленького размера публикаций: area 'Public, Environmental & Occupational Health' при импорте делится на две из-за запятой. Убрала эту запятую для нашего удобства. Проверила другие areas на эту проблему: 
+
+# "Radiology, Nuclear Medicine & Medical Imaging",
+# "Dentistry, Oral Surgery & Medicine",
+# "Film, Radio & Television"
+![image](https://user-images.githubusercontent.com/126665022/233314554-5383abf8-744f-446c-8de1-97b9c03110f7.png)
+
+
+сделала то же самое. Удобнее убрать это различие сейчас, чем потом наткнуться на него где-то еще.
+
+ PublicationArea <- read.csv("C:/Users/Dasha/YandexDisk/ANR-Lab General/Projects/WoS Russian Science/WoS 
+ Russia/Categories/PublicationArea/PublicationArea.txt", header=FALSE, quote="")
+ length(unique(PublicationArea$V1)) 
+ [1] 1383996`
+
+Количество уникальных WoS номеров не соотносится с количеством уникальных публикаций, либо публикаций больше, чем указано, либо что-то не получилось вычистить, но проблема отличается от указанной выше
+
+ #Create vocabulary object with duplicates 
+ PA.dups <-rbind(PublicationArea,PublicationArea[73,],PublicationArea[73,],PublicationArea[300,]) 
+ #List duplicates 
+ dups <-PA.dups[duplicated(PA.dups$V1)|duplicated(PA.dups$V1, fromLast=TRUE),] 
+ dups
+ #Count duplicates by WoS numbers 
+ table(dups$V1)`
+
+В итоге: дубликаты в базе данных есть, максимальное количество areas на один WoS number - 9. В среднем, для одной публикации указывается 3-4 areas. Это не проблема данных, а их плюс: мы можем быть уверены, что обладаем полными данными о принадлежности публикаций к направлениям, а не только первым указанным. 
+
+ #Создаем сабсеты с WoS номерами по социологии и экономике
+ > soc_subset <- subset(PublicationArea, V2=='Sociology')
+ > econ_subset <- subset(PublicationArea, V2=='Business & Economics')`
+
+Попытка создать датасет с помощью библиометкрикс на общем файле датасета не сработала, но для более маленьких файлов вполне можно воспользоваться
+ library(bibliometrix)
+ DataBase2022 <- c('2022.txt')
+ Data2022 <- convert2df(file = DataBase2022, dbsource = 'wos', format = "plaintext")
+ Econ_Data2022 <- Data2022[Data2022$UT %in% econ_IDs$V1, ]
+
+== Going to Python and coming up with the final code ==
+Изначальный код, созданный для Python. Список изменений и конечный код ниже.
+
+‎<pre># импорт библиотек
+import os
+from pathlib import Path
+
+import tqdm
+
+# получение нужных id статей по названию области
+article_ids = set()
+my_area = "Sociology"
+with open("C:/Users/Dasha/YandexDisk/ANR-Lab General/Projects/WoS Russian Science/WoS Russia/Categories/PublicationArea/PublicationArea.txt") as fp:
+    for line in fp.readlines():
+        if my_area in line:
+            id = line.split(",")[0]
+            article_ids.add(id)
+
+print(f"Найдено {len(article_ids)} статей ...")
+
+with open("C:/Users/Dasha/YandexDisk/ANR-Lab General/Projects/WoS Russian Science/WoS Russia/Categories/PublicationArea/PublicationArea.txt") as fp:
+    fp.readline()
+
+# получение нужных статей из файлов
+INPPATH = "D:/RawData/RawData all files"
+OUTPATH = "D:/RawData/RawData all files_" + my_area
+files = [os.path.join(dp, f) for dp, dn, filenames in os.walk(INPPATH) for f in filenames if os.path.splitext(f)[1] == '.txt']
+articles = []
+article = []
+relevant_article = False
+
+print(f"Start processing {len(files)} files ...")
+total_found_articles = set()
+for my_file in tqdm.tqdm(files):
+    with open(my_file, encoding='utf-8') as f:
+        lines = f.readlines()
+        for line in lines:
+            if line.startswith("PT "):
+                # todo: check if article is not empty and relevant
+                article = [line]
+                relevant_article = False
+            elif line.startswith("UT WOS:"):
+                id = line.split(":")[1].strip()
+                if id in article_ids:
+                    relevant_article = True
+                    total_found_articles.add(id)
+            elif line.startswith("ER"):
+                article.append(line)
+                if relevant_article:
+                    articles.extend(article)
+                    articles.append("\n")
+                article = []
+            else:
+                article.append(line)
+                
+    if len(articles) > 0:
+        file_path = my_file[len(INPPATH):]
+        res_path = OUTPATH + file_path
+        folder_path = res_path[:res_path.rfind("/")]
+        Path(folder_path).mkdir(parents=True, exist_ok=True)
+        with open(res_path, "w") as wp:
+            wp.writelines(articles)
+            articles = []
+
+print(f"Total found articles = {len(total_found_articles)} ")
+
+missing_articles = article_ids - total_found_articles
+
+print(f"Total missing articles = {len(missing_articles)} ")<‎/>
+----
+ Поработала над кодом и базой. Некоторые важные уточнения:
+1) Если библиотека tqdm не установлена, то нужно в командной строке компьютера (НЕ Питона) попросить 
+pip install tqdm
+2) Добавила в код encoding для того, чтобы файлы читались вне зависимости от операционной системы 
+3) ВАЖНО: чтобы код работал, в той же папке, что и папка RawData all files, нужно самостоятельно создать папку RawData all files_AreaName (в нашем случае Sociology) - иначе код не понимает, куда записывать отобранные файлы
+4) Все строки с информацией о статьях записываются корректно, КРОМЕ UT - эта строчка пропадает в отобранных данных. UT в первоначальном датасете всегда над датой обращения - в отобранных данных просто пропускается эта строчка. 
+Решение проблемы:
+if id in article_ids:
+                    relevant_article = True
+                    total_found_articles.add(id)
+                    # added extend and append to get the UT WOS: line to its previous state 
+                    article.extend("UT WOS:") #could be just article.extend("UT ") if we don't need the WOS: appendix for analysis (?)
+                    article.extend(id)
+                    article.append("\n")
+5) Чтобы собрать небольшие файлы в один:
+import shutil
+with open('CompleteData_'+my_area+'.txt','wb') as wfd:
+    for f in [os.path.join(dp, f) for dp, dn, filenames in os.walk('D:/RawData/RawData all files_'+my_area) for f in filenames if os.path.splitext(f)[1] == '.txt']:
+        with open(f,'rb') as fd:
+            shutil.copyfileobj(fd, wfd)
+            wfd.write(b"\n")
+
+6) На отдельных файлах все отлично работает, строки не теряются, все сохраняется в нужном нам виде. Но времени на общую обработку все еще занимает очень много: за 15 часов обработал 900 файлов из 2776 (31%) - при этом память справляется с таким кодом намного легче, на компьютере можно параллельно работать. 
+
+В итоге, код работает быстро и удобно в том случае, если файлы базы данных разделены в папках по годам и вручную вносится каждая папка. Тогда процесс созадния датасета занимает всего 15-30 минут.
+
